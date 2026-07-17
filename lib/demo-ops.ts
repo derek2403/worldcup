@@ -265,8 +265,16 @@ export async function resetDemo(): Promise<ResetLog> {
   const program = programFor(resolver);
   const steps: string[] = [];
 
-  // Minute-resolution id keeps the namespace readable and collision-free.
-  const fixtureId = 18300000 + Math.floor(Date.now() / 60000) % 1000000;
+  /**
+   * Monotonic, never repeating.
+   *
+   * This used to be minute-derived, which quietly broke the loop: two resets inside
+   * the same minute produced the SAME fixture, the pools already existed, creation
+   * short-circuited on `getAccountInfo`, and the "new" room was the old one —
+   * entries, locks and all. The board would not clear and you could not re-bet.
+   * Counting off the last run cannot collide.
+   */
+  const fixtureId = Math.max(18300000, (readState()?.fixtureId ?? 18300000) + 1);
   const lockTs = Math.floor(Date.now() / 1000) + DEMO_LOCK_SECONDS;
 
   // ── pools ───────────────────────────────────────────────────────────────

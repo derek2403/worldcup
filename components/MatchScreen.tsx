@@ -114,6 +114,9 @@ export function MatchScreen() {
   useEffect(() => {
     const me = publicKey?.toBase58();
     if (!me) return;
+    // Nothing to mirror while the room is being rebuilt — and hydrating from a
+    // half-built one would put balls on the board the user never placed.
+    if (demo.resetting) return;
 
     setMarkers((prev) => {
       const next = [...prev];
@@ -148,7 +151,7 @@ export function MatchScreen() {
       }
       return changed ? next : prev;
     });
-  }, [pools, publicKey]);
+  }, [pools, publicKey, demo.resetting]);
 
   /**
    * Staked lamports per bucket, per lane — the histogram behind each lane. Summed

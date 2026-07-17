@@ -48,6 +48,20 @@ export function usePools(fixtureId: number, pollMs = 10_000): PoolsState {
     }
   }, [program, indexes, fixtureId]);
 
+  /**
+   * Drop everything the moment the room changes.
+   *
+   * A reset takes ~100s, and for all of it this hook would otherwise keep serving
+   * the OLD room's pools — a fresh object every poll, which re-fires anything
+   * watching `pools`. That is what resurrected the cleared markers: the board was
+   * emptied, then immediately re-hydrated from entries in a room being replaced.
+   * Empty is the honest state while a room is being built.
+   */
+  useEffect(() => {
+    setPools({});
+    setLoading(true);
+  }, [fixtureId]);
+
   useEffect(() => {
     let live = true;
     const tick = () => {
