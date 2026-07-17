@@ -10,10 +10,10 @@ import {
   MATCH_SECONDS,
   PHASE_MARKS,
   clockLabel,
-  crowdBars,
   mmss,
   type Side,
 } from "@/lib/demo";
+import { bucketRange } from "@/lib/pools";
 
 const LANE_H = 84;
 const RULER_H = 40;
@@ -24,6 +24,15 @@ export interface Marker {
   kind: EventKind;
   side: Side;
   second: number;
+  /**
+   * Set only on markers hydrated from an on-chain entry. The chain stores a
+   * 5-minute bucket, not a second, so a hydrated marker's pool is authoritative
+   * and must NOT be re-derived from its position on the lane — the bucket
+   * midpoint it renders at could otherwise sort into a different ordinal.
+   */
+  poolIndex?: number;
+  /** True once staked: the entry is immutable on-chain, so the marker is too. */
+  staked?: boolean;
 }
 
 interface Props {
@@ -38,6 +47,8 @@ interface Props {
   now: number | null;
   /** Real events revealed so far. */
   revealed: number;
+  /** Staked lamports per 5-minute bucket, per lane — read from the pools on-chain. */
+  crowd: { home: number[]; away: number[] };
   /**
    * Laid over the video rather than on the page. The canvas surfaces defer to
    * the strip's own background, the outer frame goes, and the labels darken —
@@ -46,19 +57,98 @@ interface Props {
   overlay?: boolean;
 }
 
-function CrowdLane({ seed, color }: { seed: number; color: string }) {
-  const bars = useMemo(() => crowdBars(seed), [seed]);
+/** Slots across the lane. Fine enough to read as texture rather than blocks. */
+const CROWD_SLOTS = 220;
+
+/**
+ * Turn per-bucket stake totals into a density curve sampled across the match clock.
+ *
+ * Two things this fixes over drawing one bar per bucket:
+ *
+ * 1. **Alignment.** Buckets are not equal width in time — 0–17 cover five minutes
+ *    each, but 18 absorbs everything from 90' to full time, which on this fixture
+ *    is 34 minutes. Nineteen equal-width bars therefore drift out of sync with the
+ *    ruler above them. Sampling in TIME space puts every bar under the minute it
+ *    describes.
+ *
+ * 2. **Honesty about size.** Plotting a wide bucket's total at the same width as a
+ *    narrow one overstates it. What is plotted is stake per second, so the 34-minute
+ *    bucket reads as the thin spread it is rather than a tower.
+ *
+ * The curve is interpolated and smoothed between bucket centres — a density plot of
+ * real totals, not invented detail. Nothing is jittered: every wiggle is money.
+ */
+function densityCurve(crowd: number[]): number[] {
+  const centres = crowd.map((stake, b) => {
+    const { start, end } = bucketRange(b);
+    const seconds = Math.max(1, end - start + 1);
+    return { t: (start + end) / 2, v: stake / seconds };
+  });
+  if (centres.length === 0) return [];
+
+  // Linear interpolation in time space…
+  const raw: number[] = [];
+  for (let i = 0; i < CROWD_SLOTS; i++) {
+    const t = ((i + 0.5) / CROWD_SLOTS) * MATCH_SECONDS;
+    let j = 0;
+    while (j < centres.length - 1 && centres[j + 1]!.t < t) j++;
+    const a = centres[j]!;
+    const b = centres[Math.min(j + 1, centres.length - 1)]!;
+    if (b.t === a.t || t <= a.t) raw.push(a.v);
+    else if (t >= b.t) raw.push(b.v);
+    else raw.push(a.v + ((b.v - a.v) * (t - a.t)) / (b.t - a.t));
+  }
+
+  // …then a light box blur, so the joins read as a curve instead of facets.
+  let cur = raw;
+  for (let pass = 0; pass < 3; pass++) {
+    cur = cur.map((_, i) => {
+      const l = cur[Math.max(0, i - 1)]!;
+      const c = cur[i]!;
+      const r = cur[Math.min(cur.length - 1, i + 1)]!;
+      return (l + 2 * c + r) / 4;
+    });
+  }
+  return cur;
+}
+
+/**
+ * Where the money actually sits: staked USDC per moment of the match, across this
+ * lane's goal pools.
+ *
+ * This used to be `crowdBars(seed)` — seeded noise shaped to look plausible. It is
+ * now read from the pools' on-chain entries, which means an empty lane renders
+ * empty. That is the honest state before anyone bets, and it is also the point:
+ * the shape tells you whether your call is crowded or lonely, and a fake histogram
+ * tells you nothing while implying everything.
+ */
+function CrowdLane({ crowd, color }: { crowd: number[]; color: string }) {
+  const bars = useMemo(() => densityCurve(crowd), [crowd]);
+  const max = useMemo(() => Math.max(...bars, Number.EPSILON), [bars]);
+  const empty = max <= Number.EPSILON;
+
   return (
-    <div style={{ position: "absolute", inset: 0, pointerEvents: "none", display: "flex", alignItems: "flex-end" }}>
+    <div
+      style={{
+        position: "absolute",
+        inset: 0,
+        pointerEvents: "none",
+        display: "flex",
+        alignItems: "flex-end",
+        gap: 1,
+        paddingRight: 1,
+      }}
+    >
       {bars.map((v, i) => (
         <div
           key={i}
           style={{
             flex: 1,
-            height: `${v * 66}%`,
+            // Floor the height so a funded slot never renders as nothing.
+            height: empty ? 0 : `${Math.max(1.5, (v / max) * 68)}%`,
             background: color,
-            opacity: 0.18,
-            marginRight: 1,
+            opacity: empty ? 0 : 0.28,
+            borderRadius: "1px 1px 0 0",
           }}
         />
       ))}
@@ -75,6 +165,7 @@ export function Timeline({
   onSelect,
   now,
   revealed,
+  crowd,
   overlay = false,
 }: Props) {
   const [zoom, setZoom] = useState(1);
@@ -179,7 +270,7 @@ export function Timeline({
                     overflow: "hidden",
                   }}
                 >
-                  <CrowdLane seed={side === "home" ? 1337 : 4242} color={t.color} />
+                  <CrowdLane crowd={side === "home" ? crowd.home : crowd.away} color={t.color} />
                 </div>
               );
             })}
@@ -286,7 +377,10 @@ export function Timeline({
                   width: 26,
                   height: 26,
                   borderRadius: "50%",
-                  background: C.ink,
+                  // The artwork carries its own colour, so the disc has to stay
+                  // neutral — a filled ink disc used to hide it entirely.
+                  background: C.white,
+                  border: `1.5px solid ${C.ink}`,
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "center",
@@ -295,7 +389,7 @@ export function Timeline({
                   zIndex: 5,
                 }}
               >
-                <EventIcon kind={e.kind} size={15} color={C.white} />
+                <EventIcon kind={e.kind} size={15} />
               </div>
             ))}
 
@@ -310,9 +404,15 @@ export function Timeline({
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     onSelect(m.id);
-                    if (onPlace) dragRef.current = m.id;
+                    // A staked marker mirrors an on-chain entry, which is immutable —
+                    // dragging it would only ever lie about where the money is.
+                    if (onPlace && !m.staked) dragRef.current = m.id;
                   }}
-                  title={`${m.kind} · ${t.code} · ${mmss(m.second)}`}
+                  title={
+                    m.staked
+                      ? `${t.code} goal · staked on ${mmss(m.second)}'s window · on-chain, cannot move`
+                      : `${m.kind} · ${t.code} · ${mmss(m.second)}`
+                  }
                   style={{
                     position: "absolute",
                     left: `${pctOf(m.second)}%`,
@@ -334,14 +434,17 @@ export function Timeline({
                       height: 26,
                       borderRadius: "50%",
                       background: C.white,
-                      border: `1.5px solid ${t.color}`,
+                      // Staked reads as a heavy ring, not a fill: the icon is
+                      // artwork and a filled disc would bury it.
+                      border: `${m.staked ? 3 : 1.5}px solid ${t.color}`,
+                      cursor: m.staked ? "default" : undefined,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
                       boxShadow: isSel ? `0 0 0 3px ${t.color}33` : "0 1px 3px rgba(22,24,29,0.2)",
                     }}
                   >
-                    <EventIcon kind={m.kind} size={14} color={t.color} />
+                    <EventIcon kind={m.kind} size={m.staked ? 12 : 14} />
                   </div>
                   <span
                     style={{

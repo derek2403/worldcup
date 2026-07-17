@@ -27,44 +27,15 @@ function frame(size: number) {
 }
 
 /** Football: circle plus the centre pentagon and its radiating seams. */
-export function BallIcon({ size = 16, color = "currentColor", strokeWidth = 1.5 }: IconProps) {
-  return (
-    <svg {...frame(size)} aria-hidden="true">
-      <g
-        stroke={color}
-        strokeWidth={strokeWidth}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <circle cx="10" cy="10" r="7.5" />
-        <path d="M10 6.3 L12.9 8.4 L11.8 11.8 L8.2 11.8 L7.1 8.4 Z" />
-        <path d="M10 6.3 V2.5" />
-        <path d="M12.9 8.4 L16.9 7.2" />
-        <path d="M11.8 11.8 L14.2 15.2" />
-        <path d="M8.2 11.8 L5.8 15.2" />
-        <path d="M7.1 8.4 L3.1 7.2" />
-      </g>
-    </svg>
-  );
+export function BallIcon({ size = 16 }: { size?: number }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src="/icons/ball.png" alt="" width={size} height={size} style={{ display: "block", objectFit: "contain" }} />;
 }
 
 /** Corner: flag on a planted pole with the quarter-arc of the corner zone. */
-export function CornerIcon({ size = 16, color = "currentColor", strokeWidth = 1.5 }: IconProps) {
-  return (
-    <svg {...frame(size)} aria-hidden="true">
-      <g
-        stroke={color}
-        strokeWidth={strokeWidth}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M6 3.2 V16.8" />
-        <path d="M6 3.9 L13.4 6.2 L6 8.6" />
-        <path d="M2.6 16.8 H16.4" />
-        <path d="M2.6 13.4 A3.4 3.4 0 0 0 6 16.8" />
-      </g>
-    </svg>
-  );
+export function CornerIcon({ size = 16 }: { size?: number }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src="/icons/corner.png" alt="" width={size} height={size} style={{ display: "block", objectFit: "contain" }} />;
 }
 
 function Card({
@@ -96,22 +67,14 @@ function Card({
   );
 }
 
-export function YellowCardIcon({
-  size = 16,
-  color = "currentColor",
-  fill = "#f2c94c",
-  strokeWidth = 1.5,
-}: IconProps) {
-  return <Card size={size} color={color} fill={fill} strokeWidth={strokeWidth} />;
+export function YellowCardIcon({ size = 16 }: { size?: number }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src="/icons/yellowcard.png" alt="" width={size} height={size} style={{ display: "block", objectFit: "contain" }} />;
 }
 
-export function RedCardIcon({
-  size = 16,
-  color = "currentColor",
-  fill = "#cf2e3a",
-  strokeWidth = 1.5,
-}: IconProps) {
-  return <Card size={size} color={color} fill={fill} strokeWidth={strokeWidth} />;
+export function RedCardIcon({ size = 16 }: { size?: number }) {
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src="/icons/redcard.png" alt="" width={size} height={size} style={{ display: "block", objectFit: "contain" }} />;
 }
 
 /** Substitution: the standard paired arrows. */
@@ -179,25 +142,25 @@ export function VoidIcon({ size = 16, color = "currentColor", strokeWidth = 1.5 
 
 export type EventKind = "goal" | "corner" | "yellow" | "red" | "sub";
 
-export function EventIcon({
-  kind,
-  size = 16,
-  color = "currentColor",
-}: {
-  kind: EventKind;
-  size?: number;
-  color?: string;
-}) {
+/**
+ * The four match events are real artwork (`/public/icons`), so they carry their own
+ * colour and cannot be tinted — which is why there is no `color` prop. Anything
+ * placing one needs a neutral background behind it; a filled team-coloured disc
+ * swallows the icon whole.
+ *
+ * `sub` is still a line icon: there is no artwork for it, and no pool either.
+ */
+export function EventIcon({ kind, size = 16 }: { kind: EventKind; size?: number }) {
   switch (kind) {
     case "goal":
-      return <BallIcon size={size} color={color} />;
+      return <BallIcon size={size} />;
     case "corner":
-      return <CornerIcon size={size} color={color} />;
+      return <CornerIcon size={size} />;
     case "yellow":
-      return <YellowCardIcon size={size} color={color} />;
+      return <YellowCardIcon size={size} />;
     case "red":
-      return <RedCardIcon size={size} color={color} />;
+      return <RedCardIcon size={size} />;
     case "sub":
-      return <SubIcon size={size} color={color} />;
+      return <SubIcon size={size} />;
   }
 }

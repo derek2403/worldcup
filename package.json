@@ -11,9 +11,25 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "ui:check": "tsx services/ingest/src/cli/ui-flow-check.ts",
+    "pools:bootstrap": "tsx services/ingest/src/cli/bootstrap-pools.ts",
+    "pools:settle": "tsx services/ingest/src/cli/settle-pools.ts",
+    "pool:e2e": "tsx services/ingest/src/cli/pool-e2e.ts",
+    "demo:seed": "tsx services/ingest/src/cli/seed-demo-bets.ts",
+    "usdc:create": "tsx services/ingest/src/cli/create-usdc-mint.ts",
+    "usdc:mint": "tsx services/ingest/src/cli/create-usdc-mint.ts",
+    "demo:mycalls": "tsx services/ingest/src/cli/place-my-calls.ts"
   },
   "dependencies": {
+    "@coral-xyz/anchor": "^0.31.1",
+    "@exact-match/payout": "*",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/wallet-adapter-base": "^0.9.27",
+    "@solana/wallet-adapter-react": "^0.15.39",
+    "@solana/wallet-adapter-react-ui": "^0.9.39",
+    "@solana/web3.js": "^1.98.4",
+    "bs58": "^6.0.0",
     "next": "16.2.10",
     "react": "19.2.4",
     "react-dom": "19.2.4"

@@ -20,7 +20,11 @@
     "auto-record": "tsx src/cli/auto-record.ts",
     "test": "node --import tsx --test src/auto-record-plan.test.ts src/ingest/materialize-state.test.ts src/sse/transcript.test.ts",
     "test:auto-record": "node --import tsx --test src/auto-record-plan.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "pool:e2e": "tsx src/cli/pool-e2e.ts",
+    "pools:bootstrap": "tsx src/cli/bootstrap-pools.ts",
+    "pools:settle": "tsx src/cli/settle-pools.ts",
+    "ui:check": "tsx src/cli/ui-flow-check.ts"
   },
   "dependencies": {
     "@coral-xyz/anchor": "^0.31.1",
@@ -29,7 +33,8 @@
     "bn.js": "^5.2.1",
     "dotenv": "^16.4.7",
     "tweetnacl": "^1.0.3",
-    "ws": "^8.18.0"
+    "ws": "^8.18.0",
+    "@exact-match/payout": "*"
   },
   "devDependencies": {
     "@types/bn.js": "^5.1.6",

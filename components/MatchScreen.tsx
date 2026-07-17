@@ -1,13 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useWallet } from "@solana/wallet-adapter-react";
 import Link from "next/link";
 import { C, num } from "@/lib/tokens";
 import { BallIcon, CornerIcon, EventIcon, RedCardIcon, YellowCardIcon, type EventKind } from "@/components/Icons";
 import { Segmented } from "@/components/Segmented";
 import { Timeline, type Marker } from "@/components/Timeline";
-import { FlashRail, type FlashCall } from "@/components/FlashRail";
+import { BetPanel } from "@/components/BetPanel";
 import { SettlementPanel } from "@/components/SettlementPanel";
+import { usePools } from "@/lib/usePools";
+import { useDemo } from "@/lib/useDemo";
+import { GOAL_POOLS, NEVER_BUCKET, bucketRange } from "@/lib/pools";
 import {
   AWAY,
   FIXTURE,
@@ -22,14 +26,17 @@ import {
 
 type Phase = "pre" | "live" | "settled";
 
-const TOOLS: { kind: EventKind; label: string }[] = [
-  { kind: "goal", label: "Goal" },
-  { kind: "corner", label: "Corner" },
-  { kind: "yellow", label: "Yellow card" },
-  { kind: "red", label: "Red card" },
-];
+/**
+ * Only goals are stakeable: they are the money path (lib/pools.ts). Corners and
+ * cards still appear on the timeline as real events from the feed, but there is
+ * no pool to call them into, so there is no tool to place one.
+ */
+const TOOLS: { kind: EventKind; label: string }[] = [{ kind: "goal", label: "Goal" }];
 
 const LOCK_TOTAL = 11 * 60 + 8;
+
+/** Same bucketing the chain settles on — see lib/pools.ts. */
+const bucketOfSecond = (second: number) => Math.min(18, Math.floor(second / 300));
 
 /** Inset around the timeline inside its strip over the video. */
 const PAD = 10;
@@ -72,15 +79,127 @@ export function MatchScreen() {
   const [playing, setPlaying] = useState(true);
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [speed, setSpeed] = useState(8);
-  const [calls, setCalls] = useState<Record<string, FlashCall>>({});
 
   const nextId = useRef(1);
+  /** Guards the auto-settle: the clock can tick past full time more than once. */
+  const autoSettled = useRef(false);
 
-  const handlePhaseChange = (p: Phase) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoDuration, setVideoDuration] = useState(0);
+  const [videoFailed, setVideoFailed] = useState(false);
+
+  const demo = useDemo();
+  const { pools, refresh } = usePools(demo.fixtureId);
+  /** Chain work in flight — the switcher must not fire twice into a 40s reset. */
+  const busyChain = demo.resetting || demo.settling;
+  const { publicKey } = useWallet();
+
+  /**
+   * Pull this wallet's on-chain entries onto the timeline.
+   *
+   * Without this the lanes only ever show markers you clicked this session: place
+   * calls, reload, and your money is still staked but the timeline looks empty.
+   *
+   * A hydrated marker sits at the midpoint of its settled bucket, because the
+   * midpoint is all the chain knows — `enter` stores the 5-minute bucket, and the
+   * exact second you dragged to only ever lived in this component. It carries its
+   * `poolIndex` so its pool is never re-derived from that approximate position.
+   */
+  useEffect(() => {
+    const me = publicKey?.toBase58();
+    if (!me) return;
+
+    setMarkers((prev) => {
+      const next = [...prev];
+      let changed = false;
+
+      for (const gp of GOAL_POOLS) {
+        const entry = pools[gp.poolIndex]?.entries.find((e) => e.wallet === me);
+        if (!entry) continue;
+        const id = `chain-${gp.poolIndex}`;
+        if (next.some((m) => m.id === id)) continue;
+
+        const { start, end } = bucketRange(entry.guess);
+        // A NEVER call has no place on a time axis — it shows in the panel only.
+        if (entry.guess >= NEVER_BUCKET) continue;
+
+        // Drop any unstaked marker that was standing in for this pool, so a call
+        // placed this session is replaced by the confirmed on-chain one.
+        const dupe = next.findIndex(
+          (m) => !m.staked && m.side === gp.side && bucketOfSecond(m.second) === entry.guess,
+        );
+        if (dupe >= 0) next.splice(dupe, 1);
+
+        next.push({
+          id,
+          kind: "goal",
+          side: gp.side,
+          second: Math.floor((start + end) / 2),
+          poolIndex: gp.poolIndex,
+          staked: true,
+        });
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [pools, publicKey]);
+
+  /**
+   * Staked lamports per bucket, per lane — the histogram behind each lane. Summed
+   * across that team's goal pools: the lane answers "when does ARG score", so all
+   * the ARG ordinals contribute to the same picture of where the crowd is.
+   * NEVER (bucket 20) is excluded — it has no position on a time axis.
+   */
+  const crowd = useMemo(() => {
+    const empty = () => Array.from({ length: NEVER_BUCKET }, () => 0);
+    const out = { home: empty(), away: empty() };
+    for (const gp of GOAL_POOLS) {
+      const pool = pools[gp.poolIndex];
+      if (!pool) continue;
+      for (const e of pool.entries) {
+        if (e.guess < 0 || e.guess >= NEVER_BUCKET) continue;
+        out[gp.side][e.guess] += e.stake;
+      }
+    }
+    return out;
+  }, [pools]);
+
+  /**
+   * The DEMO switcher is not just a view toggle any more — it drives the chain.
+   *
+   * Pre-match rebuilds the room (a settled pool can never reopen, so "again" means
+   * a fresh fixture), and Settled posts the real outcomes. Both are guarded: a
+   * reset is 20–40s of devnet round-trips, so re-clicking Pre-match on an already
+   * fresh, unsettled room does nothing rather than burning a minute on stage.
+   */
+  const handlePhaseChange = async (p: Phase) => {
     setPhase(p);
     if (p === "settled") setNow(MATCH_SECONDS);
     if (p === "pre") setNow(0);
     if (p !== "live") setTimelineOpen(false);
+
+    if (p === "pre") {
+      const settled = Object.values(pools).some((pool) => pool && pool.state !== 0);
+      const locked = Object.values(pools).some(
+        (pool) => pool && Date.now() / 1000 >= pool.lockTs,
+      );
+      const empty = Object.values(pools).every((pool) => !pool);
+      if (settled || locked || empty) {
+        setMarkers([]);
+        setSelectedId(null);
+        autoSettled.current = false;
+        await demo.reset();
+        await refresh();
+      }
+    }
+
+    if (p === "settled") {
+      const anyOpen = Object.values(pools).some((pool) => pool && pool.state === 0);
+      if (anyOpen) {
+        await demo.settle();
+        await refresh();
+      }
+    }
   };
 
   // Pre-match lock countdown.
@@ -98,6 +217,77 @@ export function MatchScreen() {
     }, 1000);
     return () => clearInterval(t);
   }, [phase, playing, speed]);
+
+  /**
+   * Full time ends the demo by itself: the replay hitting MATCH_SECONDS is the
+   * cue to settle, so the operator never has to reach for the switcher mid-story.
+   * Guarded by a ref because `now` clamps to MATCH_SECONDS and would otherwise
+   * re-fire the settle on every tick.
+   */
+  useEffect(() => {
+    if (phase !== "live" || now < MATCH_SECONDS || autoSettled.current) return;
+    autoSettled.current = true;
+    void handlePhaseChange("settled");
+    // handlePhaseChange is recreated each render; the ref is what actually guards this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, now]);
+
+  /* ─────────────────────────────────────────────────────── video sync ──── */
+
+  /**
+   * The match clock owns the video, not the other way round.
+   *
+   * The footage is 150 minutes long but the match clock runs to 124', so the two
+   * are mapped proportionally rather than 1:1 — otherwise the picture drifts
+   * further from the timeline with every minute.
+   */
+  const videoTimeFor = useCallback(
+    (second: number) => (videoDuration ? (second / MATCH_SECONDS) * videoDuration : 0),
+    [videoDuration],
+  );
+
+  /**
+   * How fast the video must run to keep pace, and the ceiling it runs into.
+   *
+   * Browsers clamp `playbackRate` to 16× (Chrome and Safari both throw or clamp
+   * above it), and the footage/clock ratio means even 8× demo speed asks for ~9.7×.
+   * At 60× the ask is ~73× — impossible to *play*. So the rate is clamped and the
+   * drift correction below carries the rest by seeking: at 60× the picture is
+   * effectively scrubbed rather than played, which is the honest limit of the API.
+   */
+  const desiredRate = videoDuration ? (speed * videoDuration) / MATCH_SECONDS : speed;
+  const cappedRate = Math.max(0.0625, Math.min(16, desiredRate));
+
+  // Play only while the replay is running.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || videoFailed) return;
+    if (phase === "live" && playing) void v.play().catch(() => {});
+    else v.pause();
+  }, [phase, playing, videoFailed]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || videoFailed) return;
+    try {
+      v.playbackRate = cappedRate;
+    } catch {
+      // Some browsers throw rather than clamp; the seek correction still holds sync.
+      v.playbackRate = 1;
+    }
+  }, [cappedRate, videoFailed]);
+
+  // Pull the picture back onto the clock whenever it drifts. This is what makes
+  // 60× work at all, and what re-seats the video after a phase jump.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || videoFailed || !videoDuration) return;
+    const want = videoTimeFor(now);
+    // Tolerance scales with speed: at 1× a half-second slip is visible, at 60×
+    // chasing every frame would seek constantly and never render anything.
+    const tolerance = Math.max(0.4, desiredRate * 0.35);
+    if (Math.abs(v.currentTime - want) > tolerance) v.currentTime = want;
+  }, [now, videoDuration, videoFailed, videoTimeFor, desiredRate]);
 
   const liveNow = phase === "pre" ? null : now;
   const revealed = useMemo(
@@ -117,13 +307,26 @@ export function MatchScreen() {
     setSelectedId(id);
   };
 
+  /**
+   * Drop a call from the board. Refuses staked markers: they mirror an on-chain
+   * entry the program cannot cancel, so removing one here would only desync the
+   * timeline from where the money actually is.
+   */
+  const removeMarker = (id: string) => {
+    setMarkers((prev) => prev.filter((m) => m.id === id ? m.staked === true : true));
+    setSelectedId((cur) => (cur === id ? null : cur));
+  };
+
   const move = (id: string, second: number, side: Side) =>
     setMarkers((prev) => prev.map((m) => (m.id === id ? { ...m, second, side } : m)));
 
   const nudge = (delta: number) =>
     setMarkers((prev) =>
       prev.map((m) =>
-        m.id === selectedId
+        // Staked markers are frozen: the entry they mirror is immutable on-chain,
+        // so retiming one here would only lie about where the money is. The drag
+        // handler already refuses — the buttons and arrow keys must agree.
+        m.id === selectedId && !m.staked
           ? { ...m, second: Math.max(0, Math.min(MATCH_SECONDS, m.second + delta)) }
           : m,
       ),
@@ -164,6 +367,7 @@ export function MatchScreen() {
       onSelect={setSelectedId}
       now={liveNow}
       revealed={revealed}
+      crowd={crowd}
       overlay={overlay}
     />
   );
@@ -192,7 +396,8 @@ export function MatchScreen() {
           {(["pre", "live", "settled"] as Phase[]).map((p) => (
             <button
               key={p}
-              onClick={() => handlePhaseChange(p)}
+              onClick={() => void handlePhaseChange(p)}
+              disabled={busyChain}
               style={{
                 border: "none",
                 borderRadius: 5,
@@ -200,12 +405,37 @@ export function MatchScreen() {
                 fontSize: 11.5,
                 fontWeight: 600,
                 background: phase === p ? C.ink : "transparent",
-                color: phase === p ? C.white : C.ink2,
+                color: busyChain ? C.faint : phase === p ? C.white : C.ink2,
+                cursor: busyChain ? "default" : "pointer",
               }}
             >
               {p === "pre" ? "Pre-match" : p === "live" ? "Live" : "Settled"}
             </button>
           ))}
+          {busyChain && (
+            <span
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 10.5,
+                fontWeight: 600,
+                color: C.ink2,
+                paddingLeft: 4,
+              }}
+            >
+              <span
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: "50%",
+                  background: C.ink,
+                  animation: "v2-pulse 1.2s infinite",
+                }}
+              />
+              {demo.resetting ? "rebuilding pools on devnet…" : "settling on-chain…"}
+            </span>
+          )}
           {phase === "live" && (
             <>
               <span style={{ width: 1, height: 16, background: C.line, margin: "0 3px" }} />
@@ -296,7 +526,7 @@ export function MatchScreen() {
                   value: t.kind,
                   label: t.label,
                   icon: (active: boolean) => (
-                    <EventIcon kind={t.kind} size={15} color={active ? C.white : C.ink2} />
+                    <EventIcon kind={t.kind} size={15} />
                   ),
                 }))}
               />
@@ -332,11 +562,11 @@ export function MatchScreen() {
               ).map(([code, s]) => (
                 <span key={code} style={{ fontSize: 12, color: C.ink2, display: "flex", gap: 8, alignItems: "center" }}>
                   <b style={{ letterSpacing: "0.04em" }}>{code}</b>
-                  <BallIcon size={14} color={C.ink2} />
+                  <BallIcon size={14} />
                   <b style={num}>{s.g}</b>
-                  <YellowCardIcon size={14} color={C.ink2} />
+                  <YellowCardIcon size={14} />
                   <b style={num}>{s.y}</b>
-                  <RedCardIcon size={14} color={C.ink2} />
+                  <RedCardIcon size={14} />
                   <b style={num}>{s.r}</b>
                 </span>
               ))}
@@ -368,7 +598,7 @@ export function MatchScreen() {
 
           {selected && phase === "pre" && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <EventIcon kind={selected.kind} size={16} color={team(selected.side).color} />
+              <EventIcon kind={selected.kind} size={16} />
               <span style={{ fontSize: 12, fontWeight: 600 }}>
                 {TOOLS.find((t) => t.kind === selected.kind)?.label} · {team(selected.side).code}
               </span>
@@ -393,10 +623,7 @@ export function MatchScreen() {
                 settles {windowFor(selected.second).label} · ← → keys nudge
               </span>
               <button
-                onClick={() => {
-                  setMarkers((prev) => prev.filter((m) => m.id !== selectedId));
-                  setSelectedId(null);
-                }}
+                onClick={() => selectedId && removeMarker(selectedId)}
                 style={{ border: "none", background: "none", color: C.muted, fontSize: 11.5, fontWeight: 700, textDecoration: "underline", textUnderlineOffset: 2 }}
               >
                 Remove
@@ -404,7 +631,7 @@ export function MatchScreen() {
             </div>
           )}
 
-          {phase === "settled" && <SettlementPanel />}
+          {phase === "settled" && <SettlementPanel pools={pools} />}
 
           {phase === "live" && (
           <div
@@ -451,15 +678,45 @@ export function MatchScreen() {
                 boxShadow: "inset 0 0 20px rgba(0,0,0,0.8)",
               }}
             >
-              {/* Video placeholder */}
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: C.faint }}>
-                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polygon points="23 7 16 12 23 17 23 7" />
-                  <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
-                </svg>
-                <span style={{ fontSize: 13, fontWeight: 600 }}>Full Match Video Player (Ready for integration)</span>
-                <span style={{ fontSize: 11, opacity: 0.7 }}>Add your video source to sync with the timeline clock</span>
-              </div>
+              {/*
+                No `controls`: the match clock drives the video, so a scrub bar
+                would just be a second, disagreeing source of truth. Muted because
+                audio at 8× is noise — and because autoplay needs it.
+              */}
+              <video
+                ref={videoRef}
+                src="/game.mov"
+                muted
+                playsInline
+                preload="metadata"
+                disablePictureInPicture
+                controlsList="nodownload nofullscreen noremoteplayback"
+                onLoadedMetadata={(e) => setVideoDuration(e.currentTarget.duration)}
+                onError={() => setVideoFailed(true)}
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "contain",
+                  background: "#0d0e12",
+                  display: videoFailed ? "none" : "block",
+                }}
+              />
+
+              {videoFailed && (
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: C.faint, padding: 20, textAlign: "center" }}>
+                  <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <polygon points="23 7 16 12 23 17 23 7" />
+                    <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                  </svg>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>This browser cannot play /game.mov</span>
+                  <span style={{ fontSize: 11, opacity: 0.7, maxWidth: 380, lineHeight: 1.5 }}>
+                    It is HEVC in a QuickTime container. Safari plays it; Chrome usually
+                    will not. Transcode to H.264 MP4 — see docs/demo-runbook.md.
+                  </span>
+                </div>
+              )}
 
               {timelineOpen && <TimelineStrip>{renderTimeline(true)}</TimelineStrip>}
             </div>
@@ -478,8 +735,6 @@ export function MatchScreen() {
             gap: 18,
           }}
         >
-          {phase === "live" && <FlashRail now={now} calls={calls} onCall={(c) => setCalls((p) => ({ ...p, [c.marketId]: c }))} />}
-
           {phase === "pre" && (
             <div
               style={{
@@ -511,127 +766,15 @@ export function MatchScreen() {
             </div>
           )}
 
-          <div style={{ display: "flex", flexDirection: "column" }}>
-            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", paddingBottom: 10 }}>
-              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.12em" }}>YOUR CALLS</span>
-              <span style={{ ...num, fontSize: 11, color: C.muted }}>{markers.length}</span>
-            </div>
-
-            {markers.length === 0 && (
-              <div style={{ fontSize: 11.5, color: C.muted, lineHeight: 1.6, paddingBottom: 12 }}>
-                No calls yet. Pick a tool above and click a lane to place one — you can place as many as you like.
-              </div>
-            )}
-
-            {markers.map((m) => {
-              const t = team(m.side);
-              const w = windowFor(m.second);
-              const isSel = m.id === selectedId;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => setSelectedId(m.id)}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    textAlign: "left",
-                    background: "none",
-                    border: "none",
-                    borderLeft: `2px solid ${isSel ? t.color : "transparent"}`,
-                    borderBottom: `1px solid ${C.line2}`,
-                    padding: "9px 4px 9px 9px",
-                  }}
-                >
-                  <EventIcon kind={m.kind} size={15} color={t.color} />
-                  <span style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1 }}>
-                    <span style={{ fontSize: 12, fontWeight: 700, color: t.color }}>
-                      {TOOLS.find((x) => x.kind === m.kind)?.label} · {t.code}
-                    </span>
-                    <span style={{ fontSize: 10, color: C.muted }}>window {w.label}</span>
-                  </span>
-                  <span style={{ ...num, fontSize: 13, fontWeight: 700 }}>{mmss(m.second)}</span>
-                </button>
-              );
-            })}
-
-            {phase === "pre" && (
-              <>
-                <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 0 12px" }}>
-                  <span style={{ display: "flex", flexDirection: "column", gap: 2, flex: 1 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>Stake per call</span>
-                    <span style={{ fontSize: 10, color: C.muted }}>devnet USDT · 1–100</span>
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={stake}
-                    onChange={(e) => setStake(Math.min(100, Math.max(1, Number(e.target.value) || 1)))}
-                    style={{
-                      ...num,
-                      width: 68,
-                      border: `1px solid ${C.line}`,
-                      borderRadius: 6,
-                      padding: "8px 10px",
-                      fontSize: 14,
-                      fontWeight: 700,
-                      textAlign: "right",
-                    }}
-                  />
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 6, borderTop: `1px solid ${C.line2}`, paddingTop: 12 }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                    <span style={{ color: C.muted }}>Total stake</span>
-                    <span style={{ ...num, fontWeight: 700 }}>{(markers.length * stake).toFixed(2)} USDT</span>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
-                    <span style={{ color: C.muted }}>Projected if all land</span>
-                    <span style={{ ...num, fontWeight: 800 }}>
-                      {(markers.length * stake * 2.83).toFixed(2)} USDT
-                    </span>
-                  </div>
-                  <span style={{ fontSize: 10, color: C.muted, lineHeight: 1.6, paddingTop: 2 }}>
-                    Accuracy-weighted: payout scales with how close you are and how few others called the same window.
-                    Exact and lonely pays most.
-                  </span>
-                </div>
-
-                <div
-                  style={{
-                    marginTop: 14,
-                    border: `1px solid ${C.line}`,
-                    borderRadius: 8,
-                    padding: "10px 12px",
-                    fontSize: 11,
-                    color: C.ink2,
-                    lineHeight: 1.6,
-                  }}
-                >
-                  You call the <b>exact second</b>. On-chain proofs settle on <b>5-minute windows</b> — your call wins
-                  the window it falls in. Both are always shown.
-                </div>
-
-                <button
-                  disabled={markers.length === 0}
-                  style={{
-                    marginTop: 14,
-                    border: "none",
-                    borderRadius: 8,
-                    padding: "12px 16px",
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    background: markers.length === 0 ? C.line2 : C.ink,
-                    color: markers.length === 0 ? C.faint : C.white,
-                    cursor: markers.length === 0 ? "default" : "pointer",
-                  }}
-                >
-                  {markers.length === 0 ? "Place a call to continue" : "Connect Wallet to place calls"}
-                </button>
-              </>
-            )}
-          </div>
+          <BetPanel
+            markers={markers}
+            pools={pools}
+            fixtureId={demo.fixtureId}
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onRemove={removeMarker}
+            onRefresh={refresh}
+          />
         </div>
       </div>
 
