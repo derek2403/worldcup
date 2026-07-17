@@ -6,7 +6,12 @@ import type { EventKind } from "@/components/Icons";
  * schedule that differed between takes would make the demo unshootable.
  */
 
-export const MATCH_SECONDS = 120 * 60;
+/**
+ * 124', not 120'. The TxLINE clock runs through stoppage rather than resetting
+ * at each period boundary, and fixture 18222446 ran to 123:48 — the winning goal
+ * lands at 120:44. A 120' canvas would drop it off the right edge.
+ */
+export const MATCH_SECONDS = 124 * 60;
 /** On-chain roots are posted per 5-minute batch (README §5.1). */
 export const BUCKET_SECONDS = 5 * 60;
 
@@ -40,21 +45,44 @@ export interface MatchEvent {
   second: number;
   kind: EventKind;
   side: Side;
-  player: string;
+  /** Absent for corners — TxLINE attributes players to goals and cards only. */
+  player?: string;
 }
 
 /**
- * Argentina 3–1 Switzerland (AET). The regulation events match the FIFA
- * timeline; the two Argentina goals in extra time carry the scoreline to 3–1.
+ * Argentina 3–1 Switzerland (AET) — TxLINE fixture 18222446, derived from the
+ * raw capture in `txline-raw/`.
+ *
+ * Every event is reconciled against the feed's own final `Score.Total`
+ * (3–1 goals, 8–2 corners, 3–1 yellows, one red). Derived from `Score`
+ * transitions rather than `Action=="goal"` frames: TxLINE repeats a goal action
+ * across several Seqs and never un-fires it, so counting actions overcounts and
+ * keeps VAR-disallowed goals. Player names come from the `lineups` frame in
+ * `historical.raw.json`, matched on `PlayerStats` normativeId.
+ *
+ * Seconds are the feed's continuous match clock, which runs through stoppage:
+ * the winner lands at 120:44, past the nominal 120' — see MATCH_SECONDS.
  */
 export const MATCH_EVENTS: MatchEvent[] = [
-  { second: 10 * 60 + 22, kind: "goal", side: "home", player: "Alexis MAC ALLISTER" },
-  { second: 44 * 60 + 5, kind: "yellow", side: "away", player: "Breel EMBOLO" },
-  { second: 67 * 60 + 41, kind: "goal", side: "away", player: "Dan NDOYE" },
-  { second: 72 * 60 + 18, kind: "red", side: "away", player: "Breel EMBOLO" },
-  { second: 78 * 60 + 3, kind: "sub", side: "home", player: "Nico GONZALEZ" },
-  { second: 98 * 60 + 47, kind: "goal", side: "home", player: "Lautaro MARTINEZ" },
-  { second: 113 * 60 + 12, kind: "goal", side: "home", player: "Julian ALVAREZ" },
+  { second: 8 * 60 + 21, kind: "corner", side: "home" },
+  { second: 8 * 60 + 52, kind: "corner", side: "home" },
+  { second: 9 * 60 + 35, kind: "goal", side: "home", player: "Lautaro MARTINEZ" },
+  { second: 33 * 60 + 40, kind: "corner", side: "away" },
+  { second: 43 * 60 + 30, kind: "yellow", side: "away", player: "Breel EMBOLO" },
+  { second: 50 * 60 + 59, kind: "corner", side: "home" },
+  { second: 62 * 60 + 49, kind: "corner", side: "away" },
+  { second: 66 * 60 + 50, kind: "goal", side: "away", player: "Dan NDOYE" },
+  { second: 71 * 60 + 20, kind: "red", side: "away", player: "Breel EMBOLO" },
+  { second: 90 * 60 + 24, kind: "corner", side: "home" },
+  { second: 90 * 60 + 43, kind: "corner", side: "home" },
+  { second: 96 * 60 + 5, kind: "yellow", side: "home", player: "Leandro PAREDES" },
+  { second: 97 * 60 + 20, kind: "corner", side: "home" },
+  { second: 97 * 60 + 33, kind: "yellow", side: "home", player: "Lautaro MARTINEZ" },
+  { second: 105 * 60 + 47, kind: "corner", side: "home" },
+  { second: 111 * 60 + 42, kind: "goal", side: "home", player: "Julian ALVAREZ" },
+  { second: 113 * 60 + 49, kind: "yellow", side: "home", player: "Thiago ALMADA" },
+  { second: 118 * 60 + 48, kind: "corner", side: "home" },
+  { second: 120 * 60 + 44, kind: "goal", side: "home", player: "Alexis MAC ALLISTER" },
 ];
 
 export interface PhaseMark {
@@ -70,7 +98,7 @@ export const PHASE_MARKS: PhaseMark[] = [
 ];
 
 export const FIXTURE = {
-  fixtureId: 18209181,
+  fixtureId: 18222446,
   competition: "FIFA WORLD CUP 2026 · QUARTER-FINAL",
   venue: "Kansas City Stadium",
   attendance: "69,045",

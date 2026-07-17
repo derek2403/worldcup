@@ -38,6 +38,12 @@ interface Props {
   now: number | null;
   /** Real events revealed so far. */
   revealed: number;
+  /**
+   * Laid over the video rather than on the page. The canvas surfaces defer to
+   * the strip's own background, the outer frame goes, and the labels darken —
+   * the strip is scaled down to fit the video, so muted greys stop reading.
+   */
+  overlay?: boolean;
 }
 
 function CrowdLane({ seed, color }: { seed: number; color: string }) {
@@ -69,8 +75,12 @@ export function Timeline({
   onSelect,
   now,
   revealed,
+  overlay = false,
 }: Props) {
   const [zoom, setZoom] = useState(1);
+  const canvasBg = overlay ? "transparent" : C.white;
+  const labelColor = overlay ? C.ink : C.muted;
+  const faintColor = overlay ? C.ink2 : C.faint;
   const rulerRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<string | null>(null);
 
@@ -134,13 +144,13 @@ export function Timeline({
       <div
         style={{
           display: "flex",
-          border: `1px solid ${C.line}`,
+          border: overlay ? "none" : `1px solid ${C.line}`,
           borderRadius: 10,
           overflow: "hidden",
-          background: C.white,
+          background: canvasBg,
         }}
       >
-        <div className="v2-scroll" style={{ flex: 1, overflowX: "auto", overflowY: "hidden" }}>
+        <div className="v2-scroll-hide" style={{ flex: 1, overflowX: "auto", overflowY: "hidden" }}>
           <div
             ref={rulerRef}
             style={{ position: "relative", height: CANVAS_H, width: `${zoom * 100}%`, minWidth: "100%" }}
@@ -162,7 +172,7 @@ export function Timeline({
                     right: 0,
                     top,
                     height: LANE_H,
-                    background: C.white,
+                    background: canvasBg,
                     cursor: onPlace ? "crosshair" : "default",
                     borderBottom: side === "home" ? `1px solid ${C.line}` : undefined,
                     borderTop: side === "away" ? `1px solid ${C.line}` : undefined,
@@ -191,7 +201,7 @@ export function Timeline({
                 />
               ))}
 
-            <div style={{ position: "absolute", left: 0, right: 0, top: LANE_H, height: RULER_H, background: C.white }}>
+            <div style={{ position: "absolute", left: 0, right: 0, top: LANE_H, height: RULER_H, background: canvasBg }}>
               {ticks.map((tk) => (
                 <div
                   key={tk.second}
@@ -217,7 +227,7 @@ export function Timeline({
                       top: 15,
                       transform: edgeShift(tk.second),
                       fontSize: 10,
-                      color: C.muted,
+                      color: labelColor,
                     }}
                   >
                     {clockLabel(tk.second)}
@@ -234,9 +244,9 @@ export function Timeline({
                     fontSize: 8.5,
                     fontWeight: 700,
                     letterSpacing: "0.09em",
-                    color: C.muted,
+                    color: overlay ? C.ink : C.muted,
                     background: C.surface,
-                    border: `1px solid ${C.line}`,
+                    border: `1px solid ${overlay ? C.hair : C.line}`,
                     borderRadius: 99,
                     padding: "2px 8px",
                     whiteSpace: "nowrap",
@@ -406,7 +416,7 @@ export function Timeline({
                   alignItems: "center",
                   justifyContent: "center",
                   gap: 4,
-                  background: C.surface,
+                  background: overlay ? "transparent" : C.surface,
                 }}
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -430,13 +440,13 @@ export function Timeline({
                   alignItems: "center",
                   justifyContent: "center",
                   fontSize: 9,
-                  color: C.faint,
+                  color: faintColor,
                   letterSpacing: "0.08em",
                   borderTop: `1px solid ${C.line2}`,
                   borderBottom: `1px solid ${C.line2}`,
                 }}
               >
-                0&apos;–120&apos;
+                0&apos;–{clockLabel(MATCH_SECONDS)}
               </div>
             ),
           )}
@@ -444,8 +454,8 @@ export function Timeline({
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 9.5, color: C.muted, fontWeight: 700, letterSpacing: "0.12em" }}>ZOOM</span>
-        <ZoomScrubber zoom={zoom} onZoom={setZoom} />
+        <span style={{ fontSize: 9.5, color: labelColor, fontWeight: 700, letterSpacing: "0.12em" }}>ZOOM</span>
+        <ZoomScrubber zoom={zoom} onZoom={setZoom} tickColor={faintColor} />
         <span style={{ ...num, fontSize: 11, color: C.ink2, minWidth: 38 }}>{zoom.toFixed(1)}×</span>
       </div>
     </div>
@@ -457,7 +467,15 @@ export function Timeline({
  * thumb, ticks at the named stops. Zoom widens the ruler and never changes a
  * marker's stored second.
  */
-function ZoomScrubber({ zoom, onZoom }: { zoom: number; onZoom: (z: number) => void }) {
+function ZoomScrubber({
+  zoom,
+  onZoom,
+  tickColor,
+}: {
+  zoom: number;
+  onZoom: (z: number) => void;
+  tickColor: string;
+}) {
   const ref = useRef<HTMLDivElement | null>(null);
   const down = useRef(false);
 
@@ -500,7 +518,7 @@ function ZoomScrubber({ zoom, onZoom }: { zoom: number; onZoom: (z: number) => v
         const left = (Math.log(s) / Math.log(8)) * 100;
         return (
           <div key={s}>
-            <div style={{ position: "absolute", left: `${left}%`, top: 8, width: 1, height: 10, background: C.faint }} />
+            <div style={{ position: "absolute", left: `${left}%`, top: 8, width: 1, height: 10, background: tickColor }} />
             <span
               style={{
                 ...num,
@@ -509,7 +527,7 @@ function ZoomScrubber({ zoom, onZoom }: { zoom: number; onZoom: (z: number) => v
                 top: 19,
                 transform: "translateX(-50%)",
                 fontSize: 8.5,
-                color: C.faint,
+                color: tickColor,
               }}
             >
               {s}×

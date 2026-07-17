@@ -2,6 +2,11 @@
   "name": "worldcup",
   "version": "0.1.0",
   "private": true,
+  "workspaces": [
+    "packages/*",
+    "services/ingest",
+    "services/settler"
+  ],
   "scripts": {
     "dev": "next dev",
     "build": "next build",

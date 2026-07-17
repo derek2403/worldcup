@@ -121,8 +121,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
       >
         <div
           style={{
-            width: "max(80vw, min(100vw - 16px, 720px))",
-            height: "min(90vh, calc(100vh - 20px))",
+            width: "90vw",
+            height: "90vh",
             background: C.white,
             borderRadius: 16,
             boxShadow: "0 40px 90px rgba(2,6,23,0.6)",

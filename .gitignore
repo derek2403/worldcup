@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+/packages/payout/node_modules
+services/ingest/node_modules
+services/settler/node_modules

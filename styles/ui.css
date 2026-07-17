@@ -49,6 +49,14 @@ body:has(.v2-root) {
   background: transparent;
 }
 
+.v2-scroll-hide::-webkit-scrollbar {
+  display: none;
+}
+.v2-scroll-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @keyframes v2-pulse {
   0%,
   100% {
@@ -92,6 +100,16 @@ body:has(.v2-root) {
   }
   100% {
     transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes v2-sheet-up {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
     opacity: 1;
   }
 }

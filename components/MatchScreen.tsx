@@ -31,6 +31,9 @@ const TOOLS: { kind: EventKind; label: string }[] = [
 
 const LOCK_TOTAL = 11 * 60 + 8;
 
+/** Inset around the timeline inside its strip over the video. */
+const PAD = 10;
+
 function LiveDot() {
   return (
     <span
@@ -67,6 +70,7 @@ export function MatchScreen() {
 
   const [now, setNow] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const [speed, setSpeed] = useState(8);
   const [calls, setCalls] = useState<Record<string, FlashCall>>({});
 
@@ -76,6 +80,7 @@ export function MatchScreen() {
     setPhase(p);
     if (p === "settled") setNow(MATCH_SECONDS);
     if (p === "pre") setNow(0);
+    if (p !== "live") setTimelineOpen(false);
   };
 
   // Pre-match lock countdown.
@@ -139,6 +144,29 @@ export function MatchScreen() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  useEffect(() => {
+    if (!timelineOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTimelineOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [timelineOpen]);
+
+  const renderTimeline = (overlay: boolean) => (
+    <Timeline
+      markers={markers}
+      selectedId={selectedId}
+      tool={tool}
+      onPlace={phase === "pre" ? place : null}
+      onMove={move}
+      onSelect={setSelectedId}
+      now={liveNow}
+      revealed={revealed}
+      overlay={overlay}
+    />
+  );
 
   return (
     <div style={{ padding: "16px 26px 34px", display: "flex", flexDirection: "column", gap: 18 }}>
@@ -336,16 +364,7 @@ export function MatchScreen() {
             </div>
           )}
 
-          <Timeline
-            markers={markers}
-            selectedId={selectedId}
-            tool={tool}
-            onPlace={phase === "pre" ? place : null}
-            onMove={move}
-            onSelect={setSelectedId}
-            now={liveNow}
-            revealed={revealed}
-          />
+          {phase !== "live" && renderTimeline(false)}
 
           {selected && phase === "pre" && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -386,6 +405,66 @@ export function MatchScreen() {
           )}
 
           {phase === "settled" && <SettlementPanel />}
+
+          {phase === "live" && (
+          <div
+            style={{
+              marginTop: 10,
+              border: `1px solid ${C.line}`,
+              borderRadius: 10,
+              background: C.white,
+              padding: 16,
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span style={{ fontSize: 13, fontWeight: 700, letterSpacing: "0.02em" }}>FULL MATCH REPLAY</span>
+              <button
+                onClick={() => setTimelineOpen((v) => !v)}
+                style={{
+                  border: `1px solid ${timelineOpen ? C.ink : C.line}`,
+                  borderRadius: 6,
+                  padding: "5px 11px",
+                  fontSize: 11,
+                  fontWeight: 700,
+                  background: timelineOpen ? C.ink : C.white,
+                  color: timelineOpen ? C.white : C.ink2,
+                }}
+              >
+                {timelineOpen ? "Hide timeline" : "Show timeline"}
+              </button>
+            </div>
+
+            <div
+              style={{
+                position: "relative",
+                width: "100%",
+                aspectRatio: "16/9",
+                background: "#0d0e12",
+                borderRadius: 8,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                overflow: "hidden",
+                boxShadow: "inset 0 0 20px rgba(0,0,0,0.8)",
+              }}
+            >
+              {/* Video placeholder */}
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 10, color: C.faint }}>
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polygon points="23 7 16 12 23 17 23 7" />
+                  <rect x="1" y="5" width="15" height="14" rx="2" ry="2" />
+                </svg>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Full Match Video Player (Ready for integration)</span>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>Add your video source to sync with the timeline clock</span>
+              </div>
+
+              {timelineOpen && <TimelineStrip>{renderTimeline(true)}</TimelineStrip>}
+            </div>
+          </div>
+          )}
         </div>
 
         <div
@@ -554,6 +633,66 @@ export function MatchScreen() {
             )}
           </div>
         </div>
+      </div>
+
+    </div>
+  );
+}
+
+/**
+ * The timeline has a fixed natural height (~250px) but the strip it sits in is a
+ * fraction of the video, whose height follows the panel width. Measure both and
+ * scale to fit rather than letting it clip.
+ */
+function TimelineStrip({ children }: { children: React.ReactNode }) {
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [scale, setScale] = useState(1);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const fit = () => {
+      const natural = innerRef.current?.scrollHeight ?? 0;
+      const avail = box.clientHeight - PAD * 2;
+      setScale(natural > 0 && avail > 0 ? Math.min(1, avail / natural) : 1);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(box);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <div
+      ref={boxRef}
+      style={{
+        position: "absolute",
+        left: "5%",
+        right: "5%",
+        bottom: 18,
+        height: "24%",
+        minHeight: 120,
+        background: C.white,
+        border: `1px solid ${C.hair}`,
+        borderRadius: 16,
+        boxShadow: "0 22px 55px rgba(2,6,23,0.7)",
+        overflow: "hidden",
+        animation: "v2-sheet-up 0.22s ease-out",
+      }}
+    >
+      <div
+        ref={innerRef}
+        style={{
+          position: "absolute",
+          top: PAD,
+          left: PAD,
+          width: `calc((100% - ${PAD * 2}px) / ${scale})`,
+          transform: `scale(${scale})`,
+          transformOrigin: "top left",
+        }}
+      >
+        {children}
       </div>
     </div>
   );
