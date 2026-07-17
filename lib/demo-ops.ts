@@ -32,7 +32,7 @@ import {
   Transaction,
 } from "@solana/web3.js";
 import idl from "@/lib/idl/exact_match.json";
-import { FLASH_POOL, GOAL_POOLS, NEVER_BUCKET, minutesLevel } from "@/lib/pools";
+import { FLASH_POOL, GOAL_POOLS, NEVER_BUCKET, minutesDrawn } from "@/lib/pools";
 import { MATCH_SECONDS } from "@/lib/demo";
 
 const RPC = process.env.SOLANA_DEVNET_RPC ?? "https://api.devnet.solana.com";
@@ -140,7 +140,7 @@ function gaussian(r: () => number, mean: number, sd: number): number {
  */
 const VIEWS: Record<number, { mean: number; sd: number; never: number }> = {
   // Flash pool speaks in MINUTES, not buckets: the crowd guesses somewhere around
-  // half an hour level, and nobody calls "never" — every match is level at 0–0.
+  // half an hour drawn, and nobody calls "never" — every match is 0–0 at kickoff.
   [6]: { mean: 34, sd: 16, never: 0 },
   0: { mean: 5, sd: 3.5, never: 0.02 }, // ARG 1st — early-ish, wide
   1: { mean: 10, sd: 4, never: 0.05 }, // ARG 2nd — spread through the match
@@ -507,12 +507,12 @@ export async function settleDemo(): Promise<{ settled: string[]; skipped: string
   const skipped: string[] = [];
 
   // The flash pool's outcome comes from the same derived goals, read as a duration
-  // rather than a window: every stretch of the match where the sides were equal.
+  // rather than a window: every stretch of the match where the sides were level.
   const timeline = [
     ...goals.home.map((second) => ({ second, side: "home" as const })),
     ...goals.away.map((second) => ({ second, side: "away" as const })),
   ];
-  const levelMinutes = minutesLevel(timeline, MATCH_SECONDS);
+  const drawnMinutes = minutesDrawn(timeline, MATCH_SECONDS);
 
   const targets: { poolIndex: number; label: string; actual: number }[] = [
     ...GOAL_POOLS.map((gp) => {
@@ -524,7 +524,7 @@ export async function settleDemo(): Promise<{ settled: string[]; skipped: string
         actual: second === undefined ? NEVER_BUCKET : Math.min(18, Math.floor(second / 300)),
       };
     }),
-    { poolIndex: FLASH_POOL.poolIndex, label: FLASH_POOL.label, actual: levelMinutes },
+    { poolIndex: FLASH_POOL.poolIndex, label: FLASH_POOL.label, actual: drawnMinutes },
   ];
 
   for (const gp of targets) {

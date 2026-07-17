@@ -85,7 +85,7 @@ export function bucketLabel(bucket: number): string {
 /* ------------------------------------------------------------ flash market */
 
 /**
- * The in-play pool: **how many minutes of the match end level (tied)?**
+ * The in-play pool: **how many minutes of the match are a draw?**
  *
  * A COUNT pool over the match clock (0–124), not a WHEN pool — the answer is a
  * duration, not a window, so the slider reads in minutes and settles on the exact
@@ -104,8 +104,8 @@ export const FLASH_POOL = {
   poolIndex: 6,
   /** Stat keys are recorded for provenance; settlement derives from goal timings. */
   statKey: 1,
-  label: "Minutes level",
-  question: "How many minutes will this match be level?",
+  label: "Minutes drawn",
+  question: "How many minutes will this match be a draw?",
   min: 0,
   max: 124,
 } as const;
@@ -116,13 +116,13 @@ export const FLASH_DROP_SECOND = 20 * 60;
 export const ALL_POOL_INDEXES = [...GOAL_POOLS.map((p) => p.poolIndex), FLASH_POOL.poolIndex];
 
 /**
- * Minutes the match spent level, from the goal timeline.
+ * Minutes the match spent drawn, from the goal timeline.
  *
  * Walks the scoreline: every stretch where the sides are equal counts, including
- * 0–0 from kickoff and any tie still standing at full time. This fixture: 0–0 until
+ * 0–0 from kickoff and any draw still standing at full time. This fixture: 0–0 until
  * 9:35 and 1–1 from 66:50 to 111:42 → 54 minutes.
  */
-export function minutesLevel(
+export function minutesDrawn(
   goals: { second: number; side: Side }[],
   matchSeconds: number,
 ): number {
@@ -130,13 +130,13 @@ export function minutesLevel(
   let home = 0;
   let away = 0;
   let prev = 0;
-  let level = 0;
+  let drawn = 0;
   for (const g of sorted) {
-    if (home === away) level += g.second - prev;
+    if (home === away) drawn += g.second - prev;
     if (g.side === "home") home++;
     else away++;
     prev = g.second;
   }
-  if (home === away) level += matchSeconds - prev;
-  return Math.floor(level / 60);
+  if (home === away) drawn += matchSeconds - prev;
+  return Math.floor(drawn / 60);
 }

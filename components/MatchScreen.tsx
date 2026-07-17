@@ -307,6 +307,14 @@ export function MatchScreen() {
    */
   const flashLive = phase === "live" && now >= FLASH_DROP_SECOND;
 
+  /**
+   * The card outlives the drop. It has to: once the market settles, this is the only
+   * place the flash payout can be read or claimed from, and Settled is exactly when
+   * you want to. Hiding it with the live phase left money stranded on-chain.
+   */
+  const flashPool = pools[FLASH_POOL.poolIndex] ?? null;
+  const flashVisible = flashLive || (phase === "settled" && flashPool !== null);
+
   useEffect(() => {
     if (!flashLive || flashDropped.current) return;
     flashDropped.current = true;
@@ -809,9 +817,9 @@ export function MatchScreen() {
             </div>
           )}
 
-          {flashLive && (
+          {flashVisible && (
             <FlashMarket
-              pool={pools[FLASH_POOL.poolIndex] ?? null}
+              pool={flashPool}
               fixtureId={demo.fixtureId}
               onRefresh={refresh}
             />

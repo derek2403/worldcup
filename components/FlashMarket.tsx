@@ -208,7 +208,7 @@ export function FlashMarket({
           <>
             <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
               <span style={{ ...num, fontSize: 30, fontWeight: 700, lineHeight: 1 }}>{guess}</span>
-              <span style={{ fontSize: 12, color: C.muted }}>minutes level</span>
+              <span style={{ fontSize: 12, color: C.muted }}>minutes drawn</span>
             </div>
             <input
               type="range"
@@ -334,7 +334,7 @@ function SettledView({
 
   return (
     <div style={{ fontSize: 12, color: C.ink2, lineHeight: 1.7 }}>
-      The match was level for <b style={{ ...num, color: C.ink }}>{pool.actual} minutes</b>.
+      The match was a draw for <b style={{ ...num, color: C.ink }}>{pool.actual} minutes</b>.
       {row && (
         <>
           {" "}
