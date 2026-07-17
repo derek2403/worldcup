@@ -32,7 +32,8 @@ import {
   Transaction,
 } from "@solana/web3.js";
 import idl from "@/lib/idl/exact_match.json";
-import { GOAL_POOLS, NEVER_BUCKET } from "@/lib/pools";
+import { FLASH_POOL, GOAL_POOLS, NEVER_BUCKET, minutesLevel } from "@/lib/pools";
+import { MATCH_SECONDS } from "@/lib/demo";
 
 const RPC = process.env.SOLANA_DEVNET_RPC ?? "https://api.devnet.solana.com";
 const STATE_FILE = () => path.join(process.cwd(), ".demo-state.json");
@@ -139,6 +140,9 @@ function gaussian(r: () => number, mean: number, sd: number): number {
  * `never` is the share who call NEVER — high for goals that mostly do not come.
  */
 const VIEWS: Record<number, { mean: number; sd: number; never: number }> = {
+  // Flash pool speaks in MINUTES, not buckets: the crowd guesses somewhere around
+  // half an hour level, and nobody calls "never" — every match is level at 0–0.
+  [6]: { mean: 34, sd: 16, never: 0 },
   0: { mean: 5, sd: 3.5, never: 0.02 }, // ARG 1st — early-ish, wide
   1: { mean: 10, sd: 4, never: 0.05 }, // ARG 2nd — spread through the match
   2: { mean: 14, sd: 3.5, never: 0.18 }, // ARG 3rd — late, some doubt it comes
@@ -157,7 +161,13 @@ const CONTRARIAN = 0.18;
 /** `[bucket, stakeUsdc]` per pool per wallet, generated once at module load. */
 const CROWD: Record<number, [number, number][]> = (() => {
   const out: Record<number, [number, number][]> = {};
-  for (const gp of GOAL_POOLS) {
+  const all = [
+    ...GOAL_POOLS.map((gp) => ({ poolIndex: gp.poolIndex, lo: 0, hi: 18 })),
+    // The flash pool's answers are minutes, so its crowd spreads across the clock.
+    { poolIndex: FLASH_POOL.poolIndex, lo: FLASH_POOL.min, hi: FLASH_POOL.max },
+  ];
+  for (const gp of all) {
+    const { lo, hi } = gp;
     const view = VIEWS[gp.poolIndex]!;
     // Seed off the pool index so each pool has its own stable shape.
     const r = rng(1337 + gp.poolIndex * 7919);
@@ -168,8 +178,8 @@ const CROWD: Record<number, [number, number][]> = (() => {
         roll0 < view.never
           ? NEVER_BUCKET
           : roll0 < view.never + CONTRARIAN
-            ? Math.floor(r() * 19) // flyer: anywhere on the clock
-            : Math.max(0, Math.min(18, Math.round(gaussian(r, view.mean, view.sd))));
+            ? Math.floor(r() * (hi + 1)) // flyer: anywhere in range
+            : Math.max(lo, Math.min(hi, Math.round(gaussian(r, view.mean, view.sd))));
       // Stakes are lumpy the way real ones are: lots of small, a few large.
       const roll = r();
       const stake = roll < 0.55 ? 5 + Math.floor(r() * 15) : roll < 0.9 ? 20 + Math.floor(r() * 30) : 50 + Math.floor(r() * 50);
@@ -261,7 +271,20 @@ export async function resetDemo(): Promise<ResetLog> {
   const lockTs = Math.floor(Date.now() / 1000) + DEMO_LOCK_SECONDS;
 
   // ── pools ───────────────────────────────────────────────────────────────
-  await mapLimit(GOAL_POOLS, POOL_CONCURRENCY, async (gp) => {
+  // The flash pool rides along with the goal pools: same lock, same resolver. Its
+  // range is minutes (0–124), not buckets, which is why the program's slider span
+  // had to stop being pinned to the bucket vocabulary.
+  const templates = [
+    ...GOAL_POOLS.map((gp) => ({
+      poolIndex: gp.poolIndex,
+      statKey: gp.statKey,
+      min: 0,
+      max: NEVER_BUCKET,
+    })),
+    { poolIndex: FLASH_POOL.poolIndex, statKey: FLASH_POOL.statKey, min: FLASH_POOL.min, max: FLASH_POOL.max },
+  ];
+
+  await mapLimit(templates, POOL_CONCURRENCY, async (gp) => {
     const pool = poolPda(program.programId, fixtureId, gp.poolIndex);
     if (await withRetry(() => connection.getAccountInfo(pool))) return;
     const vault = getAssociatedTokenAddressSync(USDC_MINT, pool, true, TOKEN_PROGRAM_ID);
@@ -274,8 +297,8 @@ export async function resetDemo(): Promise<ResetLog> {
         0,
         new BN(lockTs),
         5,
-        0,
-        NEVER_BUCKET,
+        gp.min,
+        gp.max,
         resolver.publicKey,
       )
       .accounts({
@@ -289,11 +312,12 @@ export async function resetDemo(): Promise<ResetLog> {
       })
       .rpc();
   });
-  steps.push(`created ${GOAL_POOLS.length} pools (fixture ${fixtureId})`);
+  steps.push(`created ${templates.length} pools (fixture ${fixtureId})`);
 
   // ── crowd ───────────────────────────────────────────────────────────────
+  const seededPools = [...GOAL_POOLS.map((g) => g.poolIndex), FLASH_POOL.poolIndex];
   const needOf = (w: number) =>
-    GOAL_POOLS.reduce((sum, gp) => sum + (CROWD[gp.poolIndex]?.[w]?.[1] ?? 0), 0);
+    seededPools.reduce((sum, pi) => sum + (CROWD[pi]?.[w]?.[1] ?? 0), 0);
 
   // Fees first, in one batched transfer. Only the wallets actually short get topped
   // up, so the second reset onward skips this entirely.
@@ -381,14 +405,14 @@ export async function resetDemo(): Promise<ResetLog> {
     Array.from({ length: WALLETS }, (_, w) => w),
     POOL_CONCURRENCY,
     async (w) => {
-      const calls = GOAL_POOLS.flatMap((gp) => {
-        const row = CROWD[gp.poolIndex]?.[w];
-        return row ? [{ poolIndex: gp.poolIndex, bucket: row[0], stake: row[1] }] : [];
+      const calls = seededPools.flatMap((pi) => {
+        const row = CROWD[pi]?.[w];
+        return row ? [{ poolIndex: pi, bucket: row[0], stake: row[1] }] : [];
       });
       await enterAll(crowd[w]!, fixtureId, calls);
     },
   );
-  steps.push(`seeded ${WALLETS * GOAL_POOLS.length} calls from ${WALLETS} wallets`);
+  steps.push(`seeded ${WALLETS * seededPools.length} calls from ${WALLETS} wallets`);
 
   // The operator places nothing. An earlier version pre-placed four calls here,
   // which meant every reset handed you back a board that had already bet for you —
@@ -483,7 +507,28 @@ export async function settleDemo(): Promise<{ settled: string[]; skipped: string
   const settled: string[] = [];
   const skipped: string[] = [];
 
-  for (const gp of GOAL_POOLS) {
+  // The flash pool's outcome comes from the same derived goals, read as a duration
+  // rather than a window: every stretch of the match where the sides were equal.
+  const timeline = [
+    ...goals.home.map((second) => ({ second, side: "home" as const })),
+    ...goals.away.map((second) => ({ second, side: "away" as const })),
+  ];
+  const levelMinutes = minutesLevel(timeline, MATCH_SECONDS);
+
+  const targets: { poolIndex: number; label: string; actual: number }[] = [
+    ...GOAL_POOLS.map((gp) => {
+      const second = goals[gp.side][gp.ordinal - 1];
+      return {
+        poolIndex: gp.poolIndex,
+        label: gp.label,
+        // The goal never came → NEVER. A real outcome, not a missing one.
+        actual: second === undefined ? NEVER_BUCKET : Math.min(18, Math.floor(second / 300)),
+      };
+    }),
+    { poolIndex: FLASH_POOL.poolIndex, label: FLASH_POOL.label, actual: levelMinutes },
+  ];
+
+  for (const gp of targets) {
     const pda = poolPda(program.programId, state.fixtureId, gp.poolIndex);
     if (!(await connection.getAccountInfo(pda))) {
       skipped.push(`${gp.label}: no pool`);
@@ -496,16 +541,16 @@ export async function settleDemo(): Promise<{ settled: string[]; skipped: string
       continue;
     }
 
-    const second = goals[gp.side][gp.ordinal - 1];
-    // The goal never came → NEVER. A real outcome, not a missing one.
-    const actual = second === undefined ? NEVER_BUCKET : Math.min(18, Math.floor(second / 300));
-
     try {
       await program.methods
-        .settle(actual)
+        .settle(gp.actual)
         .accounts({ resolver: resolver.publicKey, pool: pda })
         .rpc();
-      settled.push(`${gp.label} → ${second === undefined ? "NEVER" : `bucket ${actual}`}`);
+      settled.push(
+        gp.poolIndex === FLASH_POOL.poolIndex
+          ? `${gp.label} → ${gp.actual} minutes`
+          : `${gp.label} → ${gp.actual === NEVER_BUCKET ? "NEVER" : `bucket ${gp.actual}`}`,
+      );
     } catch (e) {
       skipped.push(`${gp.label}: ${String(e).split("\n")[0]}`);
     }

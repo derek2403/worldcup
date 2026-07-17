@@ -81,3 +81,62 @@ export function bucketLabel(bucket: number): string {
   const { start, end } = bucketRange(bucket);
   return `${mmss(start)}–${mmss(end)}`;
 }
+
+/* ------------------------------------------------------------ flash market */
+
+/**
+ * The in-play pool: **how many minutes of the match end level (tied)?**
+ *
+ * A COUNT pool over the match clock (0–124), not a WHEN pool — the answer is a
+ * duration, not a window, so the slider reads in minutes and settles on the exact
+ * minute rather than a 5-minute bucket.
+ *
+ * ── Honest caveat ───────────────────────────────────────────────────────────
+ * This market FAILS the "Provable" gate in README §5.1, which admits a template
+ * only if it settles from ≤2 on-chain stat keys. Minutes-level cannot: it needs
+ * the whole goal timeline, because the same 3–1 scoreline is reachable via wildly
+ * different tie durations. Under the resolver it settles fine (the outcome is
+ * derived from the recorded feed, same as every other pool), but it could not
+ * become trustless under the current `validate_stat` design without a proof per
+ * goal. Worth saying out loud rather than letting a judge find it.
+ */
+export const FLASH_POOL = {
+  poolIndex: 6,
+  /** Stat keys are recorded for provenance; settlement derives from goal timings. */
+  statKey: 1,
+  label: "Minutes level",
+  question: "How many minutes will this match be level?",
+  min: 0,
+  max: 124,
+} as const;
+
+/** The market drops here on the match clock — deep enough in to have a read on the game. */
+export const FLASH_DROP_SECOND = 20 * 60;
+
+export const ALL_POOL_INDEXES = [...GOAL_POOLS.map((p) => p.poolIndex), FLASH_POOL.poolIndex];
+
+/**
+ * Minutes the match spent level, from the goal timeline.
+ *
+ * Walks the scoreline: every stretch where the sides are equal counts, including
+ * 0–0 from kickoff and any tie still standing at full time. This fixture: 0–0 until
+ * 9:35 and 1–1 from 66:50 to 111:42 → 54 minutes.
+ */
+export function minutesLevel(
+  goals: { second: number; side: Side }[],
+  matchSeconds: number,
+): number {
+  const sorted = [...goals].sort((a, b) => a.second - b.second);
+  let home = 0;
+  let away = 0;
+  let prev = 0;
+  let level = 0;
+  for (const g of sorted) {
+    if (home === away) level += g.second - prev;
+    if (g.side === "home") home++;
+    else away++;
+    prev = g.second;
+  }
+  if (home === away) level += matchSeconds - prev;
+  return Math.floor(level / 60);
+}

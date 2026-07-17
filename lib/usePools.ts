@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAnchorWallet } from "@solana/wallet-adapter-react";
 import { fetchPools, getProgram, type OnChainPool } from "@/lib/chain";
-import { GOAL_POOLS } from "@/lib/pools";
+import { ALL_POOL_INDEXES } from "@/lib/pools";
 
 export interface PoolsState {
   pools: Record<number, OnChainPool | null>;
@@ -25,7 +25,8 @@ export function usePools(fixtureId: number, pollMs = 10_000): PoolsState {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const indexes = useMemo(() => GOAL_POOLS.map((p) => p.poolIndex), []);
+  // Goal pools AND the flash pool — anything the page can render.
+  const indexes = useMemo(() => ALL_POOL_INDEXES, []);
   const program = useMemo(() => getProgram(wallet ?? null), [wallet]);
 
   const refresh = useCallback(async () => {

@@ -10,8 +10,9 @@ import { Timeline, type Marker } from "@/components/Timeline";
 import { BetPanel } from "@/components/BetPanel";
 import { SettlementPanel } from "@/components/SettlementPanel";
 import { usePools } from "@/lib/usePools";
+import { FlashMarket } from "@/components/FlashMarket";
 import { useDemo } from "@/lib/useDemo";
-import { GOAL_POOLS, NEVER_BUCKET, bucketRange } from "@/lib/pools";
+import { FLASH_DROP_SECOND, FLASH_POOL, GOAL_POOLS, NEVER_BUCKET, bucketRange } from "@/lib/pools";
 import {
   AWAY,
   FIXTURE,
@@ -83,6 +84,9 @@ export function MatchScreen() {
   const nextId = useRef(1);
   /** Guards the auto-settle: the clock can tick past full time more than once. */
   const autoSettled = useRef(false);
+
+  /** Fires once per room: the drop drags the speed down, it must not fight the user. */
+  const flashDropped = useRef(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -188,6 +192,7 @@ export function MatchScreen() {
         setMarkers([]);
         setSelectedId(null);
         autoSettled.current = false;
+        flashDropped.current = false;
         await demo.reset();
         await refresh();
       }
@@ -288,6 +293,23 @@ export function MatchScreen() {
     const tolerance = Math.max(0.4, desiredRate * 0.35);
     if (Math.abs(v.currentTime - want) > tolerance) v.currentTime = want;
   }, [now, videoDuration, videoFailed, videoTimeFor, desiredRate]);
+
+  /**
+   * The flash market drops at 20' and pulls the replay down to 1×.
+   *
+   * At 60× the whole match is two minutes, so a market that opens and closes
+   * in-play would be gone before anyone read the question. Dropping to real time is
+   * the point of the beat: the room stops, reads, and calls. The ref makes it fire
+   * once — otherwise every tick past 20' would stamp the speed back to 1× and the
+   * operator could never wind it forward again.
+   */
+  const flashLive = phase === "live" && now >= FLASH_DROP_SECOND;
+
+  useEffect(() => {
+    if (!flashLive || flashDropped.current) return;
+    flashDropped.current = true;
+    setSpeed(1);
+  }, [flashLive]);
 
   const liveNow = phase === "pre" ? null : now;
   const revealed = useMemo(
@@ -764,6 +786,14 @@ export function MatchScreen() {
                 />
               </div>
             </div>
+          )}
+
+          {flashLive && (
+            <FlashMarket
+              pool={pools[FLASH_POOL.poolIndex] ?? null}
+              fixtureId={demo.fixtureId}
+              onRefresh={refresh}
+            />
           )}
 
           <BetPanel
