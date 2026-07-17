@@ -87,6 +87,8 @@ export function MatchScreen() {
 
   /** Fires once per room: the drop drags the speed down, it must not fight the user. */
   const flashDropped = useRef(false);
+  /** The room the board is currently drawn for. */
+  const shownFixture = useRef(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [videoDuration, setVideoDuration] = useState(0);
@@ -310,6 +312,25 @@ export function MatchScreen() {
     flashDropped.current = true;
     setSpeed(1);
   }, [flashLive]);
+
+  /**
+   * A new room wipes the board.
+   *
+   * The fixture can change underneath us — someone resets from a CLI, or another
+   * tab does — and markers hydrated from the old room would silently re-map onto
+   * the new room's pools. Clearing on change is the only safe read.
+   */
+  useEffect(() => {
+    if (!demo.fixtureId) return;
+    if (shownFixture.current === demo.fixtureId) return;
+    if (shownFixture.current !== 0) {
+      setMarkers([]);
+      setSelectedId(null);
+      autoSettled.current = false;
+      flashDropped.current = false;
+    }
+    shownFixture.current = demo.fixtureId;
+  }, [demo.fixtureId]);
 
   const liveNow = phase === "pre" ? null : now;
   const revealed = useMemo(

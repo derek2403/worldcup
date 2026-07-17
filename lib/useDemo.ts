@@ -53,8 +53,13 @@ export function useDemo(): DemoApi {
     }
   }, []);
 
+  // Poll, don't fetch-once: a reset mints a new fixture, and a page holding the old
+  // id derives PDAs for pools that are locked or gone — which looks exactly like
+  // "it won't let me place a call". Cheap enough at 6s; it is one small JSON read.
   useEffect(() => {
     void refresh();
+    const t = setInterval(() => void refresh(), 6000);
+    return () => clearInterval(t);
   }, [refresh]);
 
   const reset = useCallback(async () => {
@@ -74,14 +79,32 @@ export function useDemo(): DemoApi {
     }
   }, [refresh]);
 
+  /**
+   * Settle, waiting out the lock if the replay beat it there.
+   *
+   * The program refuses to settle before `lock_ts`, and whether the replay reaches
+   * full time before or after that depends on how long the reset took and when the
+   * operator hit Live — timing we cannot pin down. So instead of tuning the lock to
+   * a guess, this just retries until the chain allows it.
+   */
   const settle = useCallback(async () => {
     setSettling(true);
     setError(null);
     try {
-      const res = await fetch("/api/demo/settle", { method: "POST" });
-      const data = await res.json();
-      if (!data.ok) throw new Error(data.error);
-      setSteps(data.settled ?? []);
+      for (let attempt = 0; attempt < 25; attempt++) {
+        const res = await fetch("/api/demo/settle", { method: "POST" });
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error);
+
+        const waiting = (data.skipped ?? []).some((x: string) => /NotYetLocked/.test(x));
+        if (!waiting) {
+          setSteps(data.settled ?? []);
+          return;
+        }
+        setSteps(["waiting for entries to close…"]);
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+      throw new Error("pools never unlocked");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

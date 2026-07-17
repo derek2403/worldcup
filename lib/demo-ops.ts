@@ -47,15 +47,14 @@ export const USDC_MINT = new PublicKey(
 /**
  * How long entries stay open, measured from the START of a reset.
  *
- * The window has to survive two competing constraints:
- *   - the reset itself takes ~30–85s, and you need time to place a call after it
- *     returns, so this cannot be short;
- *   - `settle` needs the lock to have PASSED, and the auto-settle fires when the
- *     replay hits full time — ~124s after Live at 60× — so it cannot be long.
- * Earliest possible settle is therefore (reset_end ≈ 85) + 124 ≈ 209s, and 180
- * sits inside that with room to spare either way.
+ * Generous on purpose. The reset takes 60–135s depending on whether the demo
+ * wallets still hold float, so a tight lock can close before you have had a chance
+ * to place anything. The old worry — that a long lock would block the auto-settle,
+ * since `settle` needs the lock PASSED — is handled properly now: the settle call
+ * retries until the chain lets it through (see lib/useDemo.ts). Timing is no longer
+ * a race to be tuned.
  */
-export const DEMO_LOCK_SECONDS = 180;
+export const DEMO_LOCK_SECONDS = 300;
 
 export interface DemoState {
   fixtureId: number;
